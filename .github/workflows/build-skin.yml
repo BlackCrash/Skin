@@ -118,6 +118,74 @@ jobs:
               + skin(NOMBRE + " Claro", "@style/MiSkinClaro", claro)
               + "</skins>\n")
 
+          # ===== Colores como skins separadas y estilo Cristal =====
+          def dibujo(nombre, contenido):
+              (res / "drawable").mkdir(exist_ok=True)
+              (res / f"drawable/{nombre}.xml").write_text(contenido)
+
+          A = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+
+          def brillo(color, x, y, radio):
+              return (f'<item><shape><gradient android:type="radial" android:centerX="{x}" android:centerY="{y}" '
+                      f'android:gradientRadius="{radio}dp" android:startColor="#{color}" android:endColor="#00{color[2:]}"/>'
+                      '</shape></item>')
+
+          dibujo("cristal_fondo", f'<layer-list {A}>'
+              '<item><shape><gradient android:angle="270" android:startColor="#1A0B3B" '
+              'android:centerColor="#0B1033" android:endColor="#04111F"/></shape></item>'
+              + brillo("8000E5FF", 0.05, 0.22, 320) + brillo("80D946EF", 0.95, 0.48, 340)
+              + brillo("666366F1", 0.25, 0.92, 360) + '</layer-list>')
+
+          dibujo("cristal_panel", f'<layer-list {A}>'
+              '<item><shape><corners android:radius="28dp"/><gradient android:angle="270" '
+              'android:startColor="#38FFFFFF" android:endColor="#14FFFFFF"/>'
+              '<stroke android:width="1dp" android:color="#66C7F9FF"/></shape></item></layer-list>')
+
+          CRISTAL = {
+              "colorPrimary": "#5EEAFF", "colorAccent": "#5EEAFF", "colorControlActivated": "#5EEAFF",
+              "colorBgPrimary": "#E6141235", "colorBgPrimaryAlpha": "#22FFFFFF", "colorAABgColor": "#00000000",
+              "colorBgNavbar": "#22FFFFFF", "colorNavbarIcons": "#E8FBFF", "colorStroke": "#55C7F9FF",
+              "colorPlayButtonsTint": "#FFFFFF", "colorPlayButtonsBg": "#2EFFFFFF", "colorPlayButtonsStroke": "#88C7F9FF",
+              "colorSeekbarBg": "#33FFFFFF", "colorSeekbarProgress": "#5EEAFF", "colorSeekbarThumb": "#FFFFFF",
+              "colorWaveseekTint": "#5EEAFF", "colorRating": "#F0ABFC",
+              "colorFrs": "#5EEAFF", "colorFrsTone": "#F0ABFC",
+              "colorKnob": "#33FFFFFF", "colorKnobIndicator": "#FFFFFF",
+              "colorKnobHiliteStart": "#5EEAFF", "colorKnobHiliteEnd": "#D946EF",
+              "statusBarBg": "#00000000",
+              "corners_aa_scene_aa": "28dp", "corners_popup": "24dp", "corners_medium": "20dp",
+              "corners_large": "28dp", "corners_navbar": "28dp",
+              "corners_aa_tracks": "14dp", "corners_aa_albums": "18dp",
+              "corners_aa_tracks_grid": "18dp", "corners_aa_albums_grid": "20dp",
+          }
+          NAVS = ["Navbar", "Navbar_scene_navbar_1line_sheet", "Navbar_scene_navbar_2lines"]
+
+          extra = "<resources>\n"
+          for n in NAVS:
+              extra += (f'<style name="Cristal_{n}" parent="{PA}:{n}">'
+                        '<item name="android:background">@drawable/cristal_panel</item></style>\n')
+          extra += f'<style name="Cristal_TopMilk" parent="{PA}:style/TopMilk"><item name="android:visibility">gone</item></style>\n'
+          extra += (f'<style name="Cristal_Lista" parent="{PA}:TopListWidget">'
+                    f'<item name="{PA}:listMilkMode">none</item></style>\n')
+          items = "".join(f'<item name="{PA}:{k}">{v}</item>' for k, v in CRISTAL.items())
+          items += "".join(f'<item name="{PA}:{n}">@style/Cristal_{n}</item>' for n in NAVS)
+          items += (f'<item name="{PA}:TopMilk">@style/Cristal_TopMilk</item>'
+                    f'<item name="{PA}:TopListWidget">@style/Cristal_Lista</item>'
+                    '<item name="android:windowBackground">@drawable/cristal_fondo</item>'
+                    '<item name="android:textColorPrimary">#FFFFFF</item>'
+                    '<item name="android:textColorSecondary">#B8D8F0</item>')
+          extra += f'<style name="MiCristal" parent="{PA}:style/ActivityTheme_Black">{items}</style>\n'
+
+          skins_extra = skin(NOMBRE + " Cristal Aurora", "@style/MiCristal", "")
+          for k, n, c in COLORES:
+              items = "".join(f'<item name="{PA}:{a}">{c}</item>' for a in ACENTO)
+              items += "".join(f'<item name="{PA}:{a}">#000000</item>' for a in FONDO)
+              extra += f'<style name="MiSkin_{k}" parent="{PA}:style/ActivityTheme_Black">{items}</style>\n'
+              skins_extra += skin(f"{NOMBRE} {n}", f"@style/MiSkin_{k}", "")
+
+          (res / "values/mi_cristal.xml").write_text(extra + "</resources>\n")
+          xml_skins = res / "xml/skins.xml"
+          xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_extra + "</skins>"))
+
           # Botones de la app: aplicar mis skins en lugar de las de ejemplo
           kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
           t = kt.read_text().replace("R.style.SampleSkinAAA", "R.style.MiSkinClaro")
