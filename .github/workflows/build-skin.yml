@@ -1,0 +1,159 @@
+name: Compilar skin Poweramp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar que el repositorio es privado
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::El repositorio debe ser PRIVADO porque guarda tu llave de firma."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Crear la llave de firma (solo la primera vez)
+        run: |
+          if [ ! -f mi.keystore ]; then
+            keytool -genkeypair -keystore mi.keystore -storepass android -keypass android \
+              -alias skin -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mi Skin"
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add mi.keystore
+            git commit -m "Llave de firma"
+            git push
+          fi
+
+      - name: Descargar el SDK oficial de Poweramp
+        run: |
+          git init -q sdk
+          git -C sdk fetch -q --depth 1 https://github.com/maxmpz/powerampapi a7683c0b4c2d959bac4fa81324ea9e5be929795b
+          git -C sdk checkout -q FETCH_HEAD
+
+      - name: Crear estilos y colores
+        run: |
+          cat > estilos.py <<'PY'
+          from pathlib import Path
+          import re
+
+          # ===== EDITA AQUI: nombre y colores =====
+          NOMBRE = "Mi Skin"
+          COLORES = [("verde", "Verde", "#00C853"), ("rojo", "Rojo", "#FF1744"),
+                     ("azul", "Azul", "#0091EA"), ("turquesa", "Turquesa", "#12ACC9"),
+                     ("rosa", "Rosa", "#E91E63"), ("morado", "Morado", "#7C4DFF"),
+                     ("naranja", "Naranja", "#FF6D00")]
+          FONDOS = [("grafito", "Grafito", "#262626"), ("negro", "Negro AMOLED", "#000000"),
+                    ("pizarra", "Gris azulado", "#2B363F")]
+          # ========================================
+
+          PA = "com.maxmpz.audioplayer"
+          ACENTO = ["colorPrimary", "colorAccent", "colorControlActivated", "colorSeekbarProgress",
+                    "colorSeekbarThumb", "colorNavbarIcons", "colorWaveseekTint",
+                    "colorPlayButtonsTint", "colorFrs", "colorFrsTone", "colorKnobHiliteStart",
+                    "colorKnobHiliteEnd", "colorKnobIndicator", "colorRating"]
+          FONDO = ["colorBgPrimary", "colorBgNavbar", "colorAABgColor"]
+
+          def estilo(nombre, attrs, color):
+              items = "".join(f'<item name="{PA}:{a}">{color}</item>' for a in attrs)
+              return f'<style name="{nombre}">{items}</style>\n'
+
+          base = Path("sdk/poweramp_skin_sample")
+          res = base / "src/main/res"
+
+          xml = "<resources>\n"
+          xml += f'<style name="MiSkin" parent="{PA}:style/ActivityTheme_Black"/>\n'
+          xml += f'<style name="MiSkinClaro" parent="{PA}:style/Base_ActivityTheme_Default"/>\n'
+          xml += "".join(estilo(f"Acento_{k}", ACENTO, c) for k, _, c in COLORES)
+          xml += "".join(estilo(f"Fondo_{k}", FONDO, c) for k, _, c in FONDOS)
+          (res / "values/mi_skin.xml").write_text(xml + "</resources>\n")
+
+          def radio(key, titulo, default, opciones):
+              o = "".join(f'<option name="{n}" overlapStyle="{s}"/>' for n, s in opciones)
+              return f'<radio key="{key}" name="{titulo}" defaultValue="{default}">{o}</radio>\n'
+
+          def switch(key, titulo, style):
+              return f'<option key="{key}" name="{titulo}" overlapStyle="{style}"/>\n'
+
+          def pa(s):
+              return f"@{PA}:style/{s}"
+
+          colores = radio("acento", "Color", "@style/Acento_verde",
+                          [(n, f"@style/Acento_{k}") for k, n, _ in COLORES])
+
+          def disenos(alt):
+              return radio("diseno", "Estilo del reproductor", "",
+                           [("Clasico", ""), ("Titulos abajo", pa(alt))])
+
+          def skin(nombre, style, cuerpo):
+              return (f'<skin name="{nombre}" author="Yo" description="{nombre}" style="{style}" '
+                      f'forceGlobalOptions="true" allowNewPadding="true">\n{cuerpo}</skin>\n')
+
+          oscuro = (colores
+              + radio("fondo", "Fondo", "@style/Fondo_grafito",
+                      [(n, f"@style/Fondo_{k}") for k, n, _ in FONDOS])
+              + disenos("ActivityTheme_Black_AltLayout")
+              + switch("barra", "Barra de avance simple", pa("ActivityTheme_Blackpro_StaticSeekbar"))
+              + switch("espectro", "Mini espectro", "@style/SampleSkin_mainMiniSpectrum")
+              + switch("difuminado", "Caratula difuminada con el fondo", pa("ActivityTheme_Black_BlendedLayout")))
+          claro = (colores
+              + disenos("ActivityTheme_Whitepro_AltLayout")
+              + switch("barra", "Barra de avance simple", pa("ActivityTheme_Whitepro_StaticSeekbar"))
+              + switch("espectro", "Mini espectro", "@style/SampleSkin_mainMiniSpectrum")
+              + switch("difuminado", "Caratula difuminada con el fondo", "@style/SampleSkin_Blended"))
+
+          (res / "xml/skins.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n<skins targetBuild="1003">\n'
+              + skin(NOMBRE + " Oscuro", "@style/MiSkin", oscuro)
+              + skin(NOMBRE + " Claro", "@style/MiSkinClaro", claro)
+              + "</skins>\n")
+
+          # Botones de la app: aplicar mis skins en lugar de las de ejemplo
+          kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
+          t = kt.read_text().replace("R.style.SampleSkinAAA", "R.style.MiSkinClaro")
+          kt.write_text(re.sub(r"R\.style\.SampleSkin\b", "R.style.MiSkin", t))
+
+          strings = res / "values/strings.xml"
+          t = strings.read_text()
+          for clave, valor in [("app_name", NOMBRE),
+                               ("start_with_sample_skin", "Usar skin oscura"),
+                               ("start_with_sample_aaa_skin", "Usar skin clara")]:
+              t = re.sub(f'(<string name="{clave}">).*?(</string>)', rf"\g<1>{valor}\g<2>", t)
+          strings.write_text(t)
+
+          gradle = base / "build.gradle"
+          t = gradle.read_text().replace("versionCode 1\n",
+              'applicationId "com.miskin.poweramp.v3.skins.colores"\n'
+              '        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())\n')
+          t += ("\nandroid.signingConfigs.debug {\n"
+                "    storeFile rootProject.file('../mi.keystore')\n"
+                "    storePassword 'android'\n    keyAlias 'skin'\n    keyPassword 'android'\n}\n")
+          gradle.write_text(t)
+          PY
+          python3 estilos.py
+
+      - name: Compilar APK
+        working-directory: sdk
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew :poweramp_skin_sample:assembleDebug --no-daemon
+
+      - name: Publicar APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp sdk/poweramp_skin_sample/build/outputs/apk/debug/*.apk MiSkin.apk
+          SHA=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs MiSkin.apk | grep "SHA-256")
+          gh release create "v$GITHUB_RUN_NUMBER" MiSkin.apk --title "Mi Skin v$GITHUB_RUN_NUMBER" \
+            --notes "Paquete: com.miskin.poweramp.v3.skins.colores. $SHA"
