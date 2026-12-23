@@ -60,7 +60,7 @@ jobs:
           PA = "com.maxmpz.audioplayer"
           ACENTO = ["colorPrimary", "colorAccent", "colorControlActivated", "colorSeekbarProgress",
                     "colorSeekbarThumb", "colorNavbarIcons", "colorWaveseekTint",
-                    "colorPlayButtonsTint", "colorFrs", "colorFrsTone", "colorKnobHiliteStart",
+                    "colorFrs", "colorFrsTone", "colorKnobHiliteStart",
                     "colorKnobHiliteEnd", "colorKnobIndicator", "colorRating"]
           FONDO = ["colorBgPrimary", "colorBgNavbar", "colorAABgColor"]
 
@@ -145,7 +145,7 @@ jobs:
               "colorPrimary": "#5EEAFF", "colorAccent": "#5EEAFF", "colorControlActivated": "#5EEAFF",
               "colorBgPrimary": "#E6141235", "colorBgPrimaryAlpha": "#22FFFFFF", "colorAABgColor": "#00000000",
               "colorBgNavbar": "#22FFFFFF", "colorNavbarIcons": "#E8FBFF", "colorStroke": "#55C7F9FF",
-              "colorPlayButtonsTint": "#FFFFFF", "colorPlayButtonsBg": "#2EFFFFFF", "colorPlayButtonsStroke": "#88C7F9FF",
+              
               "colorSeekbarBg": "#33FFFFFF", "colorSeekbarProgress": "#5EEAFF", "colorSeekbarThumb": "#FFFFFF",
               "colorWaveseekTint": "#5EEAFF", "colorRating": "#F0ABFC",
               "colorFrs": "#5EEAFF", "colorFrsTone": "#F0ABFC",
@@ -185,6 +185,85 @@ jobs:
           (res / "values/mi_cristal.xml").write_text(extra + "</resources>\n")
           xml_skins = res / "xml/skins.xml"
           xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_extra + "</skins>"))
+
+          # ===== Toda la app: mismo fondo y colores en biblioteca, ecualizador y listas =====
+          import shutil, subprocess
+
+          def item(k, v):
+              return f'<item name="{PA}:{k}">{v}</item>'
+
+          def fondo_global(drawable):
+              return (item("TopMilk", "@style/Cristal_TopMilk") + item("TopListWidget", "@style/Cristal_Lista")
+                      + item("colorAABgColor", "#00000000") + item("statusBarBg", "#00000000")
+                      + f'<item name="android:windowBackground">@drawable/{drawable}</item>')
+
+          def detalles(c):
+              suave = "#99" + c[1:]
+              return "".join(item(k, v) for k, v in [
+                  ("colorIconPrimary", c), ("colorIconLessContrast", suave), ("colorControlNormal", c),
+                  ("colorNavbarIconsLessContrast", suave), ("colorControlHighlight", "#33" + c[1:]),
+                  ("colorFastScroller", suave), ("colorFastScrollerPressed", c),
+                  ("colorItemPlayingMark", "#33" + c[1:]), ("colorStroke", "#55" + c[1:])])
+
+          def mezcla(c, f):
+              return "#%02X%02X%02X" % tuple(int(int(c[i:i+2], 16) * f) for i in (1, 3, 5))
+
+          archivo = res / "values/mi_cristal.xml"
+          t_xml = archivo.read_text()
+          todo = ""
+          for k, n, c in COLORES:
+              dibujo(f"fondo_{k}", f'<shape {A}><gradient android:angle="270" android:startColor="{mezcla(c, 0.28)}" '
+                     f'android:centerColor="{mezcla(c, 0.08)}" android:endColor="#000000"/></shape>')
+              inicio = t_xml.index(f'<style name="MiSkin_{k}"')
+              fin = t_xml.index("</style>", inicio)
+              t_xml = t_xml[:fin] + detalles(c) + fondo_global(f"fondo_{k}") + t_xml[fin:]
+          inicio = t_xml.index('<style name="MiCristal"')
+          fin = t_xml.index("</style>", inicio)
+          t_xml = t_xml[:fin] + detalles("#5EEAFF") + item("statusBarBg", "#00000000") + item("colorAABgColor", "#00000000") + t_xml[fin:]
+
+          comun = "".join(item(a, "#FFFFFF") for a in ACENTO)
+          skins_fondo = ""
+
+          # Fondo del telefono: se ve el fondo de pantalla que tenga puesto Android
+          dibujo("velo", f'<shape {A}><solid android:color="#80000000"/></shape>')
+          todo += (f'<style name="MiFondoTelefono" parent="{PA}:style/ActivityTheme_Black">{comun}{fondo_global("velo")}'
+                   '<item name="android:windowShowWallpaper">true</item></style>\n')
+          skins_fondo += skin(NOMBRE + " Fondo del telefono", "@style/MiFondoTelefono", "")
+
+          # Mi foto: usa la primera imagen que subas a la raiz del repositorio
+          fotos = sorted(f for f in Path(".").iterdir()
+                         if f.is_file() and f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+          if fotos:
+              (res / "drawable-nodpi").mkdir(exist_ok=True)
+              magick = shutil.which("magick") or shutil.which("convert")
+              subprocess.run([magick, str(fotos[0].resolve()) + "[0]", "-auto-orient", "-resize", "1080x2400^",
+                              "-gravity", "center", "-extent", "1080x2400", "-fill", "black", "-colorize", "35%",
+                              "-strip", "-quality", "90", str(res / "drawable-nodpi/mi_foto.jpg")], check=True)
+              todo += f'<style name="MiFoto" parent="{PA}:style/ActivityTheme_Black">{comun}{fondo_global("mi_foto")}</style>\n'
+              skins_fondo += skin(NOMBRE + " Mi Foto", "@style/MiFoto", "")
+
+          archivo.write_text(t_xml.replace("</resources>", todo + "</resources>"))
+          xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_fondo + "</skins>"))
+
+          # ===== Botones avanzados (Pro) incluidos en todas las skins =====
+          def ref(tipo, nombre):
+              return f"@{PA}:{tipo}/{nombre}"
+
+          PRO = {"TopWaveseekLayout_extraLayout": ref("layout", "merge_topwaveseeklayout_extralayout"),
+                 "TopPlay_scene_playing": ref("style", "TopPlayMoreButtons_scene_playing")}
+          for n in ["TopPause", "TopTrackElapsed", "TopTrackDuration"]:
+              PRO[n] = ref("style", n + "MoreButtons")
+              PRO[n + "_scene_playing"] = ref("style", n + "MoreButtons_scene_playing")
+          pro = "".join(f'<item name="{PA}:{k}">{v}</item>' for k, v in PRO.items())
+
+          for nombre in ["values/mi_skin.xml", "values/mi_cristal.xml"]:
+              f = res / nombre
+              x = f.read_text()
+              # estilos vacios -> con contenido
+              x = re.sub(r'<style (name="MiSkin(?:Claro)?" parent="[^"]+")/>', r'<style \1></style>', x)
+              x = re.sub(r'(<style name="Mi[^"]*"[^>]*>)(.*?)(</style>)',
+                         lambda m: m.group(1) + m.group(2) + pro + m.group(3), x, flags=re.S)
+              f.write_text(x)
 
           # Botones de la app: aplicar mis skins en lugar de las de ejemplo
           kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
