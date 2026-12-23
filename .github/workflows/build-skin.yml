@@ -265,6 +265,45 @@ jobs:
                          lambda m: m.group(1) + m.group(2) + pro + m.group(3), x, flags=re.S)
               f.write_text(x)
 
+          # ===== Cristal en botones y barra de TODAS las skins, y fuente para las letras =====
+          dibujo("cristal_panel_claro", f'<shape {A}><corners android:radius="28dp"/>'
+                 '<solid android:color="#14000000"/><stroke android:width="1dp" android:color="#40000000"/></shape>')
+
+          # La primera fuente .ttf u .otf que subas a la raiz del repositorio se usa en las letras
+          fuentes = sorted(f for f in Path(".").iterdir() if f.is_file() and f.suffix.lower() in (".ttf", ".otf"))
+          if fuentes:
+              (res / "font").mkdir(exist_ok=True)
+              shutil.copy(fuentes[0], res / f"font/letra{fuentes[0].suffix.lower()}")
+
+          def cristal(claro):
+              d = {"colorPlayButtonsTint": "#1A1A2E" if claro else "#FFFFFF",
+                   "colorPlayButtonsBg": "#18000000" if claro else "#2EFFFFFF",
+                   "colorPlayButtonsStroke": "#50000000" if claro else "#80FFFFFF"}
+              for n in NAVS:
+                  d[n] = f"@style/{'Claro' if claro else 'Cristal'}_{n}"
+              if fuentes:
+                  d["ItemLyricsTitle_Text"] = "@style/Letra_Texto"
+              return d
+
+          def aplica(m):
+              nombre = re.search(r'name="([^"]+)"', m.group(1)).group(1)
+              items = dict(re.findall(r'<item name="([^"]+)">([^<]*)</item>', m.group(2)))
+              items.update({f"{PA}:{k}": v for k, v in cristal(nombre == "MiSkinClaro").items()})
+              return m.group(1) + "".join(f'<item name="{k}">{v}</item>' for k, v in items.items()) + m.group(3)
+
+          for nombre in ["values/mi_skin.xml", "values/mi_cristal.xml"]:
+              f = res / nombre
+              x = re.sub(r'(<style name="Mi[^"]*"[^>]*>)(.*?)(</style>)', aplica, f.read_text(), flags=re.S)
+              if nombre.endswith("mi_cristal.xml"):
+                  nuevos = "".join(f'<style name="Claro_{n}" parent="{PA}:{n}">'
+                                   '<item name="android:background">@drawable/cristal_panel_claro</item></style>\n' for n in NAVS)
+                  if fuentes:
+                      nuevos += (f'<style name="Letra_Texto" parent="{PA}:ItemLyricsTitle_Text">'
+                                 '<item name="android:fontFamily">@font/letra</item>'
+                                 '<item name="android:textSize">24sp</item></style>\n')
+                  x = x.replace("</resources>", nuevos + "</resources>")
+              f.write_text(x)
+
           # Botones de la app: aplicar mis skins en lugar de las de ejemplo
           kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
           t = kt.read_text().replace("R.style.SampleSkinAAA", "R.style.MiSkinClaro")
