@@ -1,1 +1,539 @@
-hu
+name: Compilar skin Poweramp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar que el repositorio es privado
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::El repositorio debe ser PRIVADO porque guarda tu llave de firma."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Crear la llave de firma (solo la primera vez)
+        run: |
+          if [ ! -f mi.keystore ]; then
+            keytool -genkeypair -keystore mi.keystore -storepass android -keypass android \
+              -alias skin -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mi Skin"
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add mi.keystore
+            git commit -m "Llave de firma"
+            git push
+          fi
+
+      - name: Descargar el SDK oficial de Poweramp
+        run: |
+          git init -q sdk
+          git -C sdk fetch -q --depth 1 https://github.com/maxmpz/powerampapi a7683c0b4c2d959bac4fa81324ea9e5be929795b
+          git -C sdk checkout -q FETCH_HEAD
+
+      - name: Crear estilos y colores
+        run: |
+          cat > estilos.py <<'PY'
+          from pathlib import Path
+          import re
+
+          # ===== EDITA AQUI: nombre y colores =====
+          NOMBRE = "Mi Skin"
+          COLORES = [("verde", "Verde", "#00C853"), ("rojo", "Rojo", "#FF1744"),
+                     ("azul", "Azul", "#0091EA"), ("turquesa", "Turquesa", "#12ACC9"),
+                     ("rosa", "Rosa", "#E91E63"), ("morado", "Morado", "#7C4DFF"),
+                     ("naranja", "Naranja", "#FF6D00")]
+          FONDOS = [("grafito", "Grafito", "#262626"), ("negro", "Negro AMOLED", "#000000"),
+                    ("pizarra", "Gris azulado", "#2B363F")]
+          # ========================================
+
+          PA = "com.maxmpz.audioplayer"
+          ACENTO = ["colorPrimary", "colorAccent", "colorControlActivated", "colorSeekbarProgress",
+                    "colorSeekbarThumb", "colorNavbarIcons", "colorWaveseekTint",
+                    "colorFrs", "colorFrsTone", "colorKnobHiliteStart",
+                    "colorKnobHiliteEnd", "colorKnobIndicator", "colorRating"]
+          FONDO = ["colorBgPrimary", "colorBgNavbar", "colorAABgColor"]
+
+          def estilo(nombre, attrs, color):
+              items = "".join(f'<item name="{PA}:{a}">{color}</item>' for a in attrs)
+              return f'<style name="{nombre}">{items}</style>\n'
+
+          base = Path("sdk/poweramp_skin_sample")
+          res = base / "src/main/res"
+
+          xml = "<resources>\n"
+          xml += f'<style name="MiSkin" parent="{PA}:style/ActivityTheme_Black"/>\n'
+          xml += f'<style name="MiSkinClaro" parent="{PA}:style/Base_ActivityTheme_Default"/>\n'
+          xml += "".join(estilo(f"Acento_{k}", ACENTO, c) for k, _, c in COLORES)
+          xml += "".join(estilo(f"Fondo_{k}", FONDO, c) for k, _, c in FONDOS)
+          (res / "values/mi_skin.xml").write_text(xml + "</resources>\n")
+
+          def radio(key, titulo, default, opciones):
+              o = "".join(f'<option name="{n}" overlapStyle="{s}"/>' for n, s in opciones)
+              return f'<radio key="{key}" name="{titulo}" defaultValue="{default}">{o}</radio>\n'
+
+          def switch(key, titulo, style):
+              return f'<option key="{key}" name="{titulo}" overlapStyle="{style}"/>\n'
+
+          def pa(s):
+              return f"@{PA}:style/{s}"
+
+          colores = radio("acento", "Color", "@style/Acento_verde",
+                          [(n, f"@style/Acento_{k}") for k, n, _ in COLORES])
+
+          def disenos(alt):
+              return radio("diseno", "Estilo del reproductor", "",
+                           [("Clasico", ""), ("Titulos abajo", pa(alt))])
+
+          def skin(nombre, style, cuerpo):
+              return (f'<skin name="{nombre}" author="Yo" description="{nombre}" style="{style}" '
+                      f'forceGlobalOptions="true" allowNewPadding="true">\n{cuerpo}</skin>\n')
+
+          oscuro = (colores
+              + radio("fondo", "Fondo", "@style/Fondo_grafito",
+                      [(n, f"@style/Fondo_{k}") for k, n, _ in FONDOS])
+              + disenos("ActivityTheme_Black_AltLayout")
+              + switch("barra", "Barra de avance simple", pa("ActivityTheme_Blackpro_StaticSeekbar"))
+              + switch("espectro", "Mini espectro", "@style/SampleSkin_mainMiniSpectrum")
+              + switch("difuminado", "Caratula difuminada con el fondo", pa("ActivityTheme_Black_BlendedLayout")))
+          claro = (colores
+              + disenos("ActivityTheme_Whitepro_AltLayout")
+              + switch("barra", "Barra de avance simple", pa("ActivityTheme_Whitepro_StaticSeekbar"))
+              + switch("espectro", "Mini espectro", "@style/SampleSkin_mainMiniSpectrum")
+              + switch("difuminado", "Caratula difuminada con el fondo", "@style/SampleSkin_Blended"))
+
+          (res / "xml/skins.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n<skins targetBuild="1003">\n'
+              + skin(NOMBRE + " Oscuro", "@style/MiSkin", oscuro)
+              + skin(NOMBRE + " Claro", "@style/MiSkinClaro", claro)
+              + "</skins>\n")
+
+          # ===== Colores como skins separadas y estilo Cristal =====
+          def dibujo(nombre, contenido):
+              (res / "drawable").mkdir(exist_ok=True)
+              (res / f"drawable/{nombre}.xml").write_text(contenido)
+
+          A = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+
+          def brillo(color, x, y, radio):
+              return (f'<item><shape><gradient android:type="radial" android:centerX="{x}" android:centerY="{y}" '
+                      f'android:gradientRadius="{radio}dp" android:startColor="#{color}" android:endColor="#00{color[2:]}"/>'
+                      '</shape></item>')
+
+          dibujo("cristal_fondo", f'<layer-list {A}>'
+              '<item><shape><gradient android:angle="270" android:startColor="#1A0B3B" '
+              'android:centerColor="#0B1033" android:endColor="#04111F"/></shape></item>'
+              + brillo("8000E5FF", 0.05, 0.22, 320) + brillo("80D946EF", 0.95, 0.48, 340)
+              + brillo("666366F1", 0.25, 0.92, 360) + '</layer-list>')
+
+          dibujo("cristal_panel", f'<layer-list {A}>'
+              '<item><shape><corners android:radius="28dp"/><gradient android:angle="270" '
+              'android:startColor="#38FFFFFF" android:endColor="#14FFFFFF"/>'
+              '<stroke android:width="1dp" android:color="#66C7F9FF"/></shape></item></layer-list>')
+
+          CRISTAL = {
+              "colorPrimary": "#5EEAFF", "colorAccent": "#5EEAFF", "colorControlActivated": "#5EEAFF",
+              "colorBgPrimary": "#E6141235", "colorBgPrimaryAlpha": "#22FFFFFF", "colorAABgColor": "#00000000",
+              "colorBgNavbar": "#22FFFFFF", "colorNavbarIcons": "#E8FBFF", "colorStroke": "#55C7F9FF",
+              
+              "colorSeekbarBg": "#33FFFFFF", "colorSeekbarProgress": "#5EEAFF", "colorSeekbarThumb": "#FFFFFF",
+              "colorWaveseekTint": "#5EEAFF", "colorRating": "#F0ABFC",
+              "colorFrs": "#5EEAFF", "colorFrsTone": "#F0ABFC",
+              "colorKnob": "#33FFFFFF", "colorKnobIndicator": "#FFFFFF",
+              "colorKnobHiliteStart": "#5EEAFF", "colorKnobHiliteEnd": "#D946EF",
+              "statusBarBg": "#00000000",
+              "corners_aa_scene_aa": "28dp", "corners_popup": "24dp", "corners_medium": "20dp",
+              "corners_large": "28dp", "corners_navbar": "28dp",
+              "corners_aa_tracks": "14dp", "corners_aa_albums": "18dp",
+              "corners_aa_tracks_grid": "18dp", "corners_aa_albums_grid": "20dp",
+          }
+          NAVS = ["Navbar", "Navbar_scene_navbar_1line_sheet", "Navbar_scene_navbar_2lines"]
+
+          extra = "<resources>\n"
+          for n in NAVS:
+              extra += (f'<style name="Cristal_{n}" parent="{PA}:{n}">'
+                        '<item name="android:background">@drawable/cristal_panel</item></style>\n')
+          extra += f'<style name="Cristal_TopMilk" parent="{PA}:style/TopMilk"><item name="android:visibility">gone</item></style>\n'
+          extra += (f'<style name="Cristal_Lista" parent="{PA}:TopListWidget">'
+                    f'<item name="{PA}:listMilkMode">none</item></style>\n')
+          items = "".join(f'<item name="{PA}:{k}">{v}</item>' for k, v in CRISTAL.items())
+          items += "".join(f'<item name="{PA}:{n}">@style/Cristal_{n}</item>' for n in NAVS)
+          items += (f'<item name="{PA}:TopMilk">@style/Cristal_TopMilk</item>'
+                    f'<item name="{PA}:TopListWidget">@style/Cristal_Lista</item>'
+                    '<item name="android:windowBackground">@drawable/cristal_fondo</item>'
+                    '<item name="android:textColorPrimary">#FFFFFF</item>'
+                    '<item name="android:textColorSecondary">#B8D8F0</item>')
+          extra += f'<style name="MiCristal" parent="{PA}:style/ActivityTheme_Black">{items}</style>\n'
+
+          skins_extra = skin(NOMBRE + " Cristal Aurora", "@style/MiCristal", "")
+          for k, n, c in COLORES:
+              items = "".join(f'<item name="{PA}:{a}">{c}</item>' for a in ACENTO)
+              items += "".join(f'<item name="{PA}:{a}">#000000</item>' for a in FONDO)
+              extra += f'<style name="MiSkin_{k}" parent="{PA}:style/ActivityTheme_Black">{items}</style>\n'
+              skins_extra += skin(f"{NOMBRE} {n}", f"@style/MiSkin_{k}", "")
+
+          (res / "values/mi_cristal.xml").write_text(extra + "</resources>\n")
+          xml_skins = res / "xml/skins.xml"
+          xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_extra + "</skins>"))
+
+          # ===== Toda la app: mismo fondo y colores en biblioteca, ecualizador y listas =====
+          import shutil, subprocess
+
+          def item(k, v):
+              return f'<item name="{PA}:{k}">{v}</item>'
+
+          def fondo_global(drawable):
+              return (item("TopMilk", "@style/Cristal_TopMilk") + item("TopListWidget", "@style/Cristal_Lista")
+                      + item("colorAABgColor", "#00000000") + item("statusBarBg", "#00000000")
+                      + f'<item name="android:windowBackground">@drawable/{drawable}</item>')
+
+          def detalles(c):
+              suave = "#99" + c[1:]
+              return "".join(item(k, v) for k, v in [
+                  ("colorIconPrimary", c), ("colorIconLessContrast", suave), ("colorControlNormal", c),
+                  ("colorNavbarIconsLessContrast", suave), ("colorControlHighlight", "#33" + c[1:]),
+                  ("colorFastScroller", suave), ("colorFastScrollerPressed", c),
+                  ("colorItemPlayingMark", "#33" + c[1:]), ("colorStroke", "#55" + c[1:])])
+
+          def mezcla(c, f):
+              return "#%02X%02X%02X" % tuple(int(int(c[i:i+2], 16) * f) for i in (1, 3, 5))
+
+          archivo = res / "values/mi_cristal.xml"
+          t_xml = archivo.read_text()
+          todo = ""
+          for k, n, c in COLORES:
+              dibujo(f"fondo_{k}", f'<shape {A}><gradient android:angle="270" android:startColor="{mezcla(c, 0.28)}" '
+                     f'android:centerColor="{mezcla(c, 0.08)}" android:endColor="#000000"/></shape>')
+              inicio = t_xml.index(f'<style name="MiSkin_{k}"')
+              fin = t_xml.index("</style>", inicio)
+              t_xml = t_xml[:fin] + detalles(c) + fondo_global(f"fondo_{k}") + t_xml[fin:]
+          inicio = t_xml.index('<style name="MiCristal"')
+          fin = t_xml.index("</style>", inicio)
+          t_xml = t_xml[:fin] + detalles("#5EEAFF") + item("statusBarBg", "#00000000") + item("colorAABgColor", "#00000000") + t_xml[fin:]
+
+          comun = "".join(item(a, "#FFFFFF") for a in ACENTO)
+          skins_fondo = ""
+
+          # Fondo del telefono: se ve el fondo de pantalla que tenga puesto Android
+          dibujo("velo", f'<shape {A}><solid android:color="#80000000"/></shape>')
+          todo += (f'<style name="MiFondoTelefono" parent="{PA}:style/ActivityTheme_Black">{comun}{fondo_global("velo")}'
+                   '<item name="android:windowShowWallpaper">true</item></style>\n')
+          skins_fondo += skin(NOMBRE + " Fondo del telefono", "@style/MiFondoTelefono", "")
+
+          # Mi foto: usa la primera imagen que subas a la raiz del repositorio
+          fotos = sorted(f for f in Path(".").iterdir()
+                         if f.is_file() and f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+          if fotos:
+              (res / "drawable-nodpi").mkdir(exist_ok=True)
+              magick = shutil.which("magick") or shutil.which("convert")
+              subprocess.run([magick, str(fotos[0].resolve()) + "[0]", "-auto-orient", "-resize", "1080x2400^",
+                              "-gravity", "center", "-extent", "1080x2400", "-fill", "black", "-colorize", "35%",
+                              "-strip", "-quality", "90", str(res / "drawable-nodpi/mi_foto.jpg")], check=True)
+              todo += f'<style name="MiFoto" parent="{PA}:style/ActivityTheme_Black">{comun}{fondo_global("mi_foto")}</style>\n'
+              skins_fondo += skin(NOMBRE + " Mi Foto", "@style/MiFoto", "")
+
+          archivo.write_text(t_xml.replace("</resources>", todo + "</resources>"))
+          xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_fondo + "</skins>"))
+
+          # ===== Botones avanzados (Pro) incluidos en todas las skins =====
+          def ref(tipo, nombre):
+              return f"@{PA}:{tipo}/{nombre}"
+
+          PRO = {"TopWaveseekLayout_extraLayout": ref("layout", "merge_topwaveseeklayout_extralayout"),
+                 "TopPlay_scene_playing": ref("style", "TopPlayMoreButtons_scene_playing")}
+          for n in ["TopPause", "TopTrackElapsed", "TopTrackDuration"]:
+              PRO[n] = ref("style", n + "MoreButtons")
+              PRO[n + "_scene_playing"] = ref("style", n + "MoreButtons_scene_playing")
+          pro = "".join(f'<item name="{PA}:{k}">{v}</item>' for k, v in PRO.items())
+
+          for nombre in ["values/mi_skin.xml", "values/mi_cristal.xml"]:
+              f = res / nombre
+              x = f.read_text()
+              # estilos vacios -> con contenido
+              x = re.sub(r'<style (name="MiSkin(?:Claro)?" parent="[^"]+")/>', r'<style \1></style>', x)
+              x = re.sub(r'(<style name="Mi[^"]*"[^>]*>)(.*?)(</style>)',
+                         lambda m: m.group(1) + m.group(2) + pro + m.group(3), x, flags=re.S)
+              f.write_text(x)
+
+          # ===== Cristal en botones y barra de TODAS las skins, y fuente para las letras =====
+          dibujo("cristal_panel_claro", f'<shape {A}><corners android:radius="28dp"/>'
+                 '<solid android:color="#14000000"/><stroke android:width="1dp" android:color="#40000000"/></shape>')
+
+          # La primera fuente .ttf u .otf que subas a la raiz del repositorio se usa en las letras
+          fuentes = sorted(f for f in Path(".").iterdir() if f.is_file() and f.suffix.lower() in (".ttf", ".otf") and not f.name.lower().startswith("app"))
+          if fuentes:
+              (res / "font").mkdir(exist_ok=True)
+              shutil.copy(fuentes[0], res / f"font/letra{fuentes[0].suffix.lower()}")
+
+          def cristal(claro):
+              d = {"colorPlayButtonsTint": "#1A1A2E" if claro else "#FFFFFF",
+                   "colorPlayButtonsBg": "#18000000" if claro else "#2EFFFFFF",
+                   "colorPlayButtonsStroke": "#50000000" if claro else "#80FFFFFF"}
+              for n in NAVS:
+                  d[n] = f"@style/{'Claro' if claro else 'Cristal'}_{n}"
+              if fuentes:
+                  d["ItemLyricsTitle_Text"] = "@style/Letra_Texto"
+              return d
+
+          def aplica(m):
+              nombre = re.search(r'name="([^"]+)"', m.group(1)).group(1)
+              items = dict(re.findall(r'<item name="([^"]+)">([^<]*)</item>', m.group(2)))
+              items.update({f"{PA}:{k}": v for k, v in cristal(nombre == "MiSkinClaro").items()})
+              return m.group(1) + "".join(f'<item name="{k}">{v}</item>' for k, v in items.items()) + m.group(3)
+
+          for nombre in ["values/mi_skin.xml", "values/mi_cristal.xml"]:
+              f = res / nombre
+              x = re.sub(r'(<style name="Mi[^"]*"[^>]*>)(.*?)(</style>)', aplica, f.read_text(), flags=re.S)
+              if nombre.endswith("mi_cristal.xml"):
+                  nuevos = "".join(f'<style name="Claro_{n}" parent="{PA}:{n}">'
+                                   '<item name="android:background">@drawable/cristal_panel_claro</item></style>\n' for n in NAVS)
+                  if fuentes:
+                      nuevos += (f'<style name="Letra_Texto" parent="{PA}:ItemLyricsTitle_Text">'
+                                 '<item name="android:fontFamily">@font/letra</item>'
+                                 '<item name="android:textSize">24sp</item></style>\n')
+                  x = x.replace("</resources>", nuevos + "</resources>")
+              f.write_text(x)
+
+          # ===== Temas futuristas y tipografia en toda la app =====
+          import urllib.request, random
+
+          # ---------- Fuentes libres (licencia OFL, repositorio google/fonts) ----------
+          GF = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+          FUENTES = {"chakra": "chakrapetch/ChakraPetch-Medium.ttf", "orbitron": "orbitron/Orbitron%5Bwght%5D.ttf",
+                     "audiowide": "audiowide/Audiowide-Regular.ttf", "marcellus": "marcellus/Marcellus-Regular.ttf"}
+          (res / "font").mkdir(exist_ok=True)
+          for k, ruta in FUENTES.items():
+              destino = res / f"font/{k}.ttf"
+              if not destino.exists():
+                  urllib.request.urlretrieve(GF + ruta, destino)
+
+          # Fuente propia para toda la app: un archivo cuyo nombre empiece por "app"
+          propia = sorted(f for f in Path(".").iterdir()
+                          if f.is_file() and f.suffix.lower() in (".ttf", ".otf") and f.name.lower().startswith("app"))
+          if propia:
+              shutil.copy(propia[0], res / f"font/propia{propia[0].suffix.lower()}")
+          BASE_FONT = "propia" if propia else "chakra"
+
+          # ---------- Fondos ----------
+          def vector(nombre, trazos):
+              cuerpo = ""
+              for d, color, grosor in trazos:
+                  if grosor:
+                      cuerpo += f'<path android:pathData="{d}" android:strokeColor="{color}" android:strokeWidth="{grosor}"/>'
+                  else:
+                      cuerpo += f'<path android:pathData="{d}" android:fillColor="{color}"/>'
+              dibujo(nombre, f'<vector {A} android:width="360dp" android:height="800dp" '
+                     f'android:viewportWidth="1080" android:viewportHeight="2400">{cuerpo}</vector>')
+
+          def neon(d, rgb, fino=2):
+              return [(d, "#18" + rgb, fino * 8), (d, "#40" + rgb, fino * 3), (d, "#C0" + rgb, fino)]
+
+          def rejilla(y0, rgb):
+              d, y, paso = "", y0, 14
+              while y < 2400:
+                  d += f"M0,{y}H1080 "
+                  y += paso
+                  paso = int(paso * 1.35)
+              for i in range(-8, 9):
+                  d += f"M{540 + i * 28},{y0}L{540 + i * 270},2400 "
+              return [(d, "#22" + rgb, 7), (d, "#66" + rgb, 2)]
+
+          def circulo(x, y, r):
+              return f"M{x - r},{y}a{r},{r} 0,1 0,{2 * r},0a{r},{r} 0,1 0,{-2 * r},0z"
+
+          def capas(nombre, arriba, centro, abajo, extra=""):
+              dibujo(nombre, f'<layer-list {A}><item><shape><gradient android:angle="270" android:startColor="{arriba}" '
+                     f'android:centerColor="{centro}" android:endColor="{abajo}"/></shape></item>{extra}'
+                     f'<item android:drawable="@drawable/{nombre}_v"/></layer-list>')
+
+          def tron(rgb):
+              lineas = (neon(f"M40,0V330L110,400V760", rgb) + neon(f"M1040,240V900L970,970V1300", rgb)
+                        + neon(f"M0,1520H250L320,1450H760L830,1520H1080", rgb, 3))
+              return rejilla(1530, rgb) + lineas
+
+          def synth():
+              sol = []
+              y, alto = 1080, 74
+              colores = ["#FFFFD166", "#FFFFB347", "#FFFF8C5A", "#FFFF6B7F", "#FFFF4FA3", "#FFFF2BD6"]
+              for i, c in enumerate(colores):
+                  dy = y + i * alto - 1390
+                  medio = int((330 ** 2 - min(abs(dy), 320) ** 2) ** 0.5)
+                  sol.append((f"M{540 - medio},{y + i * alto}h{2 * medio}v{alto - 8 - i * 6}h{-2 * medio}z", "#55" + c[3:], 0))
+              montes = "M0,1600L170,1450L290,1540L420,1420L540,1600L690,1440L800,1530L930,1400L1080,1560V1600Z"
+              return sol + [(montes, "#E6140425", 0)] + neon(montes, "FF2BD6") + rejilla(1600, "00E5FF")
+
+          def matrix():
+              azar, trazos = random.Random(7), []
+              for x in range(30, 1080, 60):
+                  y = azar.randint(-200, 700)
+                  while y < 2400:
+                      largo = azar.randint(5, 14)
+                      for i in range(largo):
+                          alfa = int(20 + 100 * (i + 1) / largo)
+                          trazos.append((f"M{x},{y + i * 34}v22", f"#{alfa:02X}39FF88", 7))
+                      y += largo * 34 + azar.randint(200, 800)
+              return trazos
+
+          def nebulosa():
+              azar, trazos = random.Random(11), []
+              for _ in range(150):
+                  r = azar.choice([2, 2, 2, 3, 4])
+                  alfa = azar.randint(60, 210)
+                  trazos.append((circulo(azar.randint(0, 1080), azar.randint(0, 2400), r), f"#{alfa:02X}FFFFFF", 0))
+              for r in (430, 560, 700):
+                  trazos.append((circulo(920, 1750, r), "#26B78CFF", 3))
+              return trazos
+
+          def oro():
+              trazos = []
+              for i in range(12):
+                  d = f"M{-400 + i * 70},2400L{700 + i * 70},0"
+                  trazos.append((d, f"#{10 + i * 4:02X}E8C46A", 2))
+              trazos.append(("M36,36H1044V2364H36Z", "#55E8C46A", 3))
+              trazos.append(("M56,56H1024V2344H56Z", "#28E8C46A", 2))
+              return trazos
+
+          # clave, nombre, acento, segundo, fuente, radio, degradado, trazos, brillos
+          TEMAS = [
+              ("tron", "Tron Azul", "00F0FF", "0A84FF", "orbitron", 12, ("#000000", "#01060F", "#02101C"), tron("00F0FF"),
+               [("5000F0FF", 0.5, 0.64, 300)]),
+              ("legado", "Tron Naranja", "FF9A1F", "FF3D00", "orbitron", 12, ("#000000", "#0A0502", "#180A02"), tron("FF9A1F"),
+               [("50FF9A1F", 0.5, 0.64, 300)]),
+              ("synth", "Synthwave", "FF4FD8", "00E5FF", "audiowide", 24, ("#12032B", "#3D0A52", "#0A0118"), synth(),
+               [("70FF5E8A", 0.5, 0.6, 340)]),
+              ("matrix", "Matrix", "39FF88", "00B86B", "chakra", 10, ("#000000", "#011207", "#000000"), matrix(), []),
+              ("nebulosa", "Nebulosa", "B78CFF", "5EEAFF", "chakra", 28, ("#05041A", "#160B38", "#04030F"), nebulosa(),
+               [("707C3AED", 0.15, 0.3, 330), ("502563EB", 0.9, 0.55, 320), ("40DB2777", 0.3, 0.85, 300)]),
+              ("oro", "Obsidiana Oro", "E8C46A", "B8860B", "marcellus", 28, ("#1A160E", "#0A0A0A", "#000000"), oro(),
+               [("30E8C46A", 0.9, 0.05, 300)]),
+          ]
+
+          # ---------- Estilos ----------
+          def items_de(xml, nombre):
+              cuerpo = re.search(rf'<style name="{nombre}"[^>]*>(.*?)</style>', xml, re.S).group(1)
+              return dict(re.findall(r'<item name="([^"]+)">([^<]*)</item>', cuerpo))
+
+          def texto_items(d):
+              return "".join(f'<item name="{k}">{v.strip()}</item>' for k, v in d.items())
+
+          plantilla_fuente = (res / "values/sample_skin_ubuntu_font.xml").read_text()
+          def paquete_fuente(clave):
+              nombre = clave.capitalize()
+              x = (plantilla_fuente.replace("UbuntuFont", f"{nombre}Font").replace("Ubuntu_font", f"{nombre}_font")
+                   .replace("@font/ubuntu", f"@font/{clave}"))
+              (res / f"values/fuente_{clave}.xml").write_text(x)
+              cuerpo = re.search(rf'<style name="SampleSkin_{nombre}Font">(.*?)</style>', x, re.S).group(1)
+              cuerpo = re.sub(r"<!--.*?-->", "", cuerpo, flags=re.S)
+              return dict(re.findall(r'<item name="([^"]+)">([^<]*)</item>', cuerpo))
+
+          PAQUETES = {k: paquete_fuente(k) for k in ["chakra", "orbitron", "audiowide", "marcellus"] + (["propia"] if propia else [])}
+
+          archivo = res / "values/mi_cristal.xml"
+          x = archivo.read_text()
+          base_items = items_de(x, "MiCristal")
+          nuevos, skins_temas, fuente_de = "", "", {}
+
+          for clave, nombre, c, c2, fuente, radio, grad, trazos, brillos in TEMAS:
+              vector(f"{clave}_v", trazos)
+              capas(clave, *grad, extra="".join(brillo(*b) for b in brillos))
+              dibujo(f"{clave}_panel", f'<layer-list {A}>'
+                     f'<item><shape><corners android:radius="{radio}dp"/><solid android:color="#1C{c}"/>'
+                     f'<stroke android:width="5dp" android:color="#20{c}"/></shape></item>'
+                     f'<item><shape><corners android:radius="{radio}dp"/><stroke android:width="3dp" android:color="#50{c}"/></shape></item>'
+                     f'<item><shape><corners android:radius="{radio}dp"/><stroke android:width="1dp" android:color="#E0{c}"/></shape></item>'
+                     '</layer-list>')
+              d = dict(base_items)
+              cambios = {k: "#" + c for k in ACENTO + ["colorIconPrimary", "colorControlNormal", "colorNavbarIcons",
+                                                      "colorFastScrollerPressed"]}
+              cambios.update({"colorFrsTone": "#" + c2, "colorKnobHiliteEnd": "#" + c2, "colorRating": "#" + c2,
+                  "colorIconLessContrast": "#99" + c, "colorNavbarIconsLessContrast": "#99" + c,
+                  "colorFastScroller": "#99" + c, "colorControlHighlight": "#33" + c, "colorItemPlayingMark": "#33" + c,
+                  "colorStroke": "#66" + c, "colorBgPrimary": "#F0" + grad[1][1:], "colorBgPrimaryAlpha": "#1E" + c,
+                  "colorBgNavbar": "#1C" + c, "colorSeekbarBg": "#30" + c, "colorSeekbarThumb": "#FFFFFF",
+                  "colorPlayButtonsTint": "#FFFFFF", "colorPlayButtonsBg": "#24" + c, "colorPlayButtonsStroke": "#D0" + c,
+                  "colorKnob": "#26" + c})
+              for radio_attr in ["corners_popup", "corners_medium", "corners_large", "corners_navbar", "corners_aa_scene_aa"]:
+                  cambios[radio_attr] = f"{radio}dp"
+              d.update({f"{PA}:{k}": v for k, v in cambios.items()})
+              for n in NAVS:
+                  estilo_nav = f"{clave.capitalize()}_{n}"
+                  nuevos += (f'<style name="{estilo_nav}" parent="{PA}:{n}">'
+                             f'<item name="android:background">@drawable/{clave}_panel</item></style>\n')
+                  d[f"{PA}:{n}"] = f"@style/{estilo_nav}"
+              d["android:windowBackground"] = f"@drawable/{clave}"
+              nuevos += f'<style name="Mi_{clave}" parent="{PA}:style/ActivityTheme_Black">{texto_items(d)}</style>\n'
+              skins_temas += skin(f"{NOMBRE} {nombre}", f"@style/Mi_{clave}", "")
+              fuente_de[f"Mi_{clave}"] = fuente
+
+          archivo.write_text(x.replace("</resources>", nuevos + "</resources>"))
+          xml_skins.write_text(xml_skins.read_text().replace("</skins>", skins_temas + "</skins>"))
+
+          # ---------- Aplicar la tipografia a todas las skins ----------
+          def con_fuente(m):
+              nombre = re.search(r'name="([^"]+)"', m.group(1)).group(1)
+              fuente = fuente_de.get(nombre, BASE_FONT)
+              d = dict(re.findall(r'<item name="([^"]+)">([^<]*)</item>', m.group(2)))
+              d.update(PAQUETES[fuente])
+              # letras: tu fuente si subiste una; si no, la del tema
+              estilo_letra = "Letra_Texto" if fuentes else f"Letra_{fuente}"
+              d[f"{PA}:ItemLyricsTitle_Text"] = f"@style/{estilo_letra}"
+              return m.group(1) + texto_items(d) + m.group(3)
+
+          for nombre in ["values/mi_skin.xml", "values/mi_cristal.xml"]:
+              f = res / nombre
+              y = re.sub(r'(<style name="Mi[^"]*"[^>]*>)(.*?)(</style>)', con_fuente, f.read_text(), flags=re.S)
+              if nombre.endswith("mi_cristal.xml"):
+                  letras = "".join(f'<style name="Letra_{k}" parent="{PA}:ItemLyricsTitle_Text">'
+                                   f'<item name="android:fontFamily">@font/{k}</item></style>\n' for k in PAQUETES)
+                  y = y.replace("</resources>", letras + "</resources>")
+              f.write_text(y)
+
+          # Botones de la app: aplicar mis skins en lugar de las de ejemplo
+          kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
+          t = kt.read_text().replace("R.style.SampleSkinAAA", "R.style.MiSkinClaro")
+          kt.write_text(re.sub(r"R\.style\.SampleSkin\b", "R.style.MiSkin", t))
+
+          strings = res / "values/strings.xml"
+          t = strings.read_text()
+          for clave, valor in [("app_name", NOMBRE),
+                               ("start_with_sample_skin", "Usar skin oscura"),
+                               ("start_with_sample_aaa_skin", "Usar skin clara")]:
+              t = re.sub(f'(<string name="{clave}">).*?(</string>)', rf"\g<1>{valor}\g<2>", t)
+          strings.write_text(t)
+
+          gradle = base / "build.gradle"
+          t = gradle.read_text().replace("versionCode 1\n",
+              'applicationId "com.miskin.poweramp.v3.skins.colores"\n'
+              '        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())\n')
+          t += ("\nandroid.signingConfigs.debug {\n"
+                "    storeFile rootProject.file('../mi.keystore')\n"
+                "    storePassword 'android'\n    keyAlias 'skin'\n    keyPassword 'android'\n}\n")
+          gradle.write_text(t)
+          PY
+          python3 estilos.py
+
+      - name: Compilar APK
+        working-directory: sdk
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew :poweramp_skin_sample:assembleDebug --no-daemon
+
+      - name: Publicar APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp sdk/poweramp_skin_sample/build/outputs/apk/debug/*.apk MiSkin.apk
+          SHA=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs MiSkin.apk | grep "SHA-256")
+          gh release create "v$GITHUB_RUN_NUMBER" MiSkin.apk --title "Mi Skin v$GITHUB_RUN_NUMBER" \
+            --notes "Paquete: com.miskin.poweramp.v3.skins.colores. $SHA"
