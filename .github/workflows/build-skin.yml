@@ -270,7 +270,7 @@ jobs:
                  '<solid android:color="#14000000"/><stroke android:width="1dp" android:color="#40000000"/></shape>')
 
           # La primera fuente .ttf u .otf que subas a la raiz del repositorio se usa en las letras
-          fuentes = sorted(f for f in Path(".").iterdir() if f.is_file() and f.suffix.lower() in (".ttf", ".otf"))
+          fuentes = sorted(f for f in Path(".").iterdir() if f.is_file() and f.suffix.lower() in (".ttf", ".otf") and not f.name.lower().startswith("app"))
           if fuentes:
               (res / "font").mkdir(exist_ok=True)
               shutil.copy(fuentes[0], res / f"font/letra{fuentes[0].suffix.lower()}")
@@ -304,42 +304,54 @@ jobs:
                   x = x.replace("</resources>", nuevos + "</resources>")
               f.write_text(x)
 
-          # Botones de la app: aplicar mis skins en lugar de las de ejemplo
-          kt = base / "src/main/java/com/poweramp/v3/sampleskin/SkinInfoActivity.kt"
-          t = kt.read_text().replace("R.style.SampleSkinAAA", "R.style.MiSkinClaro")
-          kt.write_text(re.sub(r"R\.style\.SampleSkin\b", "R.style.MiSkin", t))
+          # ===== Temas futuristas y tipografia en toda la app =====
+          import urllib.request, random
 
-          strings = res / "values/strings.xml"
-          t = strings.read_text()
-          for clave, valor in [("app_name", NOMBRE),
-                               ("start_with_sample_skin", "Usar skin oscura"),
-                               ("start_with_sample_aaa_skin", "Usar skin clara")]:
-              t = re.sub(f'(<string name="{clave}">).*?(</string>)', rf"\g<1>{valor}\g<2>", t)
-          strings.write_text(t)
+          # ---------- Fuentes libres (licencia OFL, repositorio google/fonts) ----------
+          GF = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+          FUENTES = {"chakra": "chakrapetch/ChakraPetch-Medium.ttf", "orbitron": "orbitron/Orbitron%5Bwght%5D.ttf",
+                     "audiowide": "audiowide/Audiowide-Regular.ttf", "marcellus": "marcellus/Marcellus-Regular.ttf"}
+          (res / "font").mkdir(exist_ok=True)
+          for k, ruta in FUENTES.items():
+              destino = res / f"font/{k}.ttf"
+              if not destino.exists():
+                  urllib.request.urlretrieve(GF + ruta, destino)
 
-          gradle = base / "build.gradle"
-          t = gradle.read_text().replace("versionCode 1\n",
-              'applicationId "com.miskin.poweramp.v3.skins.colores"\n'
-              '        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())\n')
-          t += ("\nandroid.signingConfigs.debug {\n"
-                "    storeFile rootProject.file('../mi.keystore')\n"
-                "    storePassword 'android'\n    keyAlias 'skin'\n    keyPassword 'android'\n}\n")
-          gradle.write_text(t)
-          PY
-          python3 estilos.py
+          # Fuente propia para toda la app: un archivo cuyo nombre empiece por "app"
+          propia = sorted(f for f in Path(".").iterdir()
+                          if f.is_file() and f.suffix.lower() in (".ttf", ".otf") and f.name.lower().startswith("app"))
+          if propia:
+              shutil.copy(propia[0], res / f"font/propia{propia[0].suffix.lower()}")
+          BASE_FONT = "propia" if propia else "chakra"
 
-      - name: Compilar APK
-        working-directory: sdk
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          chmod +x gradlew
-          ./gradlew :poweramp_skin_sample:assembleDebug --no-daemon
+          # ---------- Fondos ----------
+          def vector(nombre, trazos):
+              cuerpo = ""
+              for d, color, grosor in trazos:
+                  if grosor:
+                      cuerpo += f'<path android:pathData="{d}" android:strokeColor="{color}" android:strokeWidth="{grosor}"/>'
+                  else:
+                      cuerpo += f'<path android:pathData="{d}" android:fillColor="{color}"/>'
+              dibujo(nombre, f'<vector {A} android:width="360dp" android:height="800dp" '
+                     f'android:viewportWidth="1080" android:viewportHeight="2400">{cuerpo}</vector>')
 
-      - name: Publicar APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp sdk/poweramp_skin_sample/build/outputs/apk/debug/*.apk MiSkin.apk
-          SHA=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs MiSkin.apk | grep "SHA-256")
-          gh release create "v$GITHUB_RUN_NUMBER" MiSkin.apk --title "Mi Skin v$GITHUB_RUN_NUMBER" \
-            --notes "Paquete: com.miskin.poweramp.v3.skins.colores. $SHA"
+          def neon(d, rgb, fino=2):
+              return [(d, "#18" + rgb, fino * 8), (d, "#40" + rgb, fino * 3), (d, "#C0" + rgb, fino)]
+
+          def rejilla(y0, rgb):
+              d, y, paso = "", y0, 14
+              while y < 2400:
+                  d += f"M0,{y}H1080 "
+                  y += paso
+                  paso = int(paso * 1.35)
+              for i in range(-8, 9):
+                  d += f"M{540 + i * 28},{y0}L{540 + i * 270},2400 "
+              return [(d, "#22" + rgb, 7), (d, "#66" + rgb, 2)]
+
+          def circulo(x, y, r):
+              return f"M{x - r},{y}a{r},{r} 0,1 0,{2 * r},0a{r},{r} 0,1 0,{-2 * r},0z"
+
+          def capas(nombre, arriba, centro, abajo, extra=""):
+              dibujo(nombre, f'<layer-list {A}><item><shape><gradient android:angle="270" android:startColor="{arriba}" '
+                     f'android:centerColor="{centro}" android:endColor="{abajo}"/></shape></item>{extra}'
+                     f'<item android:drawa
